@@ -1,0 +1,266 @@
+"""MSCS 532 Project Phase 1: Dynamic Inventory Management.
+
+Implements a custom hash table, AVL tree index, and min-heap low-stock queue.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterator, Optional
+
+
+@dataclass
+class Product:
+    product_id: str
+    name: str
+    category: str
+    price: float
+    quantity: int
+
+    def __post_init__(self) -> None:
+        if not self.product_id.strip():
+            raise ValueError("product_id cannot be empty")
+        if self.price < 0:
+            raise ValueError("price cannot be negative")
+        if self.quantity < 0:
+            raise ValueError("quantity cannot be negative")
+
+
+class ProductHashTable:
+    """Separate-chaining hash table keyed by product ID."""
+
+    def __init__(self, capacity: int = 11) -> None:
+        if capacity < 3:
+            raise ValueError("capacity must be at least 3")
+        self._buckets: list[list[tuple[str, Product]]] = [[] for _ in range(capacity)]
+        self._size = 0
+
+    def _index(self, key: str) -> int:
+        return hash(key) % len(self._buckets)
+
+    def put(self, key: str, product: Product) -> None:
+        bucket = self._buckets[self._index(key)]
+        for position, (stored_key, _) in enumerate(bucket):
+            if stored_key == key:
+                bucket[position] = (key, product)
+                return
+        bucket.append((key, product))
+        self._size += 1
+        if self._size / len(self._buckets) > 0.75:
+            self._resize()
+
+    def get(self, key: str) -> Optional[Product]:
+        for stored_key, product in self._buckets[self._index(key)]:
+            if stored_key == key:
+                return product
+        return None
+
+    def delete(self, key: str) -> Optional[Product]:
+        bucket = self._buckets[self._index(key)]
+        for position, (stored_key, product) in enumerate(bucket):
+            if stored_key == key:
+                bucket.pop(position)
+                self._size -= 1
+                return product
+        return None
+
+    def values(self) -> Iterator[Product]:
+        for bucket in self._buckets:
+            for _, product in bucket:
+                yield product
+
+    def _resize(self) -> None:
+        old_products = list(self.values())
+        self._buckets = [[] for _ in range(len(self._buckets) * 2 + 1)]
+        self._size = 0
+        for product in old_products:
+            self.put(product.product_id, product)
+
+
+@dataclass
+class _AVLNode:
+    key: tuple[float, str]
+    product_id: str
+    height: int = 1
+    left: Optional["_AVLNode"] = None
+    right: Optional["_AVLNode"] = None
+
+
+class PriceAVLTree:
+    """Self-balancing index ordered by (price, product_id)."""
+
+    def __init__(self) -> None:
+        self.root: Optional[_AVLNode] = None
+
+    @staticmethod
+    def _height(node: Optional[_AVLNode]) -> int:
+        return node.height if node else 0
+
+    def _update(self, node: _AVLNode) -> None:
+        node.height = 1 + max(self._height(node.left), self._height(node.right))
+
+    def _rotate_right(self, y: _AVLNode) -> _AVLNode:
+        x = y.left
+        if x is None:
+            return y
+        subtree = x.right
+        x.right = y
+        y.left = subtree
+        self._update(y)
+        self._update(x)
+        return x
+
+    def _rotate_left(self, x: _AVLNode) -> _AVLNode:
+        y = x.right
+        if y is None:
+            return x
+        subtree = y.left
+        y.left = x
+        x.right = subtree
+        self._update(x)
+        self._update(y)
+        return y
+
+    def insert(self, price: float, product_id: str) -> None:
+        self.root = self._insert(self.root, (price, product_id), product_id)
+
+    def _insert(self, node: Optional[_AVLNode], key: tuple[float, str], product_id: str) -> _AVLNode:
+        if node is None:
+            return _AVLNode(key=key, product_id=product_id)
+        if key < node.key:
+            node.left = self._insert(node.left, key, product_id)
+        elif key > node.key:
+            node.right = self._insert(node.right, key, product_id)
+        else:
+            return node
+
+        self._update(node)
+        balance = self._height(node.left) - self._height(node.right)
+
+        if balance > 1 and node.left and key < node.left.key:
+            return self._rotate_right(node)
+        if balance < -1 and node.right and key > node.right.key:
+            return self._rotate_left(node)
+        if balance > 1 and node.left and key > node.left.key:
+            node.left = self._rotate_left(node.left)
+            return self._rotate_right(node)
+        if balance < -1 and node.right and key < node.right.key:
+            node.right = self._rotate_right(node.right)
+            return self._rotate_left(node)
+        return node
+
+    def range_query(self, minimum: float, maximum: float) -> list[str]:
+        results: list[str] = []
+
+        def traverse(node: Optional[_AVLNode]) -> None:
+            if node is None:
+                return
+            price = node.key[0]
+            if price >= minimum:
+                traverse(node.left)
+            if minimum <= price <= maximum:
+                results.append(node.product_id)
+            if price <= maximum:
+                traverse(node.right)
+
+        traverse(self.root)
+        return results
+
+
+class LowStockMinHeap:
+    """Binary min-heap storing (quantity, product_id) entries."""
+
+    def __init__(self) -> None:
+        self._data: list[tuple[int, str]] = []
+
+    def push(self, quantity: int, product_id: str) -> None:
+        self._data.append((quantity, product_id))
+        index = len(self._data) - 1
+        while index > 0:
+            parent = (index - 1) // 2
+            if self._data[parent] <= self._data[index]:
+                break
+            self._data[parent], self._data[index] = self._data[index], self._data[parent]
+            index = parent
+
+    def pop(self) -> tuple[int, str]:
+        if not self._data:
+            raise IndexError("pop from empty heap")
+        root = self._data[0]
+        last = self._data.pop()
+        if self._data:
+            self._data[0] = last
+            index = 0
+            while True:
+                left = 2 * index + 1
+                right = left + 1
+                smallest = index
+                if left < len(self._data) and self._data[left] < self._data[smallest]:
+                    smallest = left
+                if right < len(self._data) and self._data[right] < self._data[smallest]:
+                    smallest = right
+                if smallest == index:
+                    break
+                self._data[index], self._data[smallest] = self._data[smallest], self._data[index]
+                index = smallest
+        return root
+
+
+class InventoryManager:
+    """Coordinates the three data structures for inventory operations."""
+
+    def __init__(self, low_stock_threshold: int = 5) -> None:
+        self.products = ProductHashTable()
+        self.price_index = PriceAVLTree()
+        self.low_stock_threshold = low_stock_threshold
+
+    def add_product(self, product: Product) -> None:
+        if self.products.get(product.product_id) is not None:
+            raise KeyError(f"duplicate product ID: {product.product_id}")
+        self.products.put(product.product_id, product)
+        self.price_index.insert(product.price, product.product_id)
+
+    def find_product(self, product_id: str) -> Optional[Product]:
+        return self.products.get(product_id)
+
+    def update_quantity(self, product_id: str, quantity: int) -> None:
+        if quantity < 0:
+            raise ValueError("quantity cannot be negative")
+        product = self.products.get(product_id)
+        if product is None:
+            raise KeyError(f"unknown product ID: {product_id}")
+        product.quantity = quantity
+        self.products.put(product_id, product)
+
+    def products_in_price_range(self, minimum: float, maximum: float) -> list[Product]:
+        ids = self.price_index.range_query(minimum, maximum)
+        return [product for product_id in ids if (product := self.products.get(product_id)) is not None]
+
+    def low_stock_report(self) -> list[Product]:
+        heap = LowStockMinHeap()
+        for product in self.products.values():
+            if product.quantity <= self.low_stock_threshold:
+                heap.push(product.quantity, product.product_id)
+        report: list[Product] = []
+        while heap._data:
+            _, product_id = heap.pop()
+            product = self.products.get(product_id)
+            if product is not None:
+                report.append(product)
+        return report
+
+
+def demo() -> None:
+    inventory = InventoryManager(low_stock_threshold=5)
+    inventory.add_product(Product("P100", "Wireless Mouse", "Electronics", 24.99, 12))
+    inventory.add_product(Product("P101", "USB-C Hub", "Electronics", 39.99, 3))
+    inventory.add_product(Product("P102", "Notebook", "Office", 5.49, 4))
+    inventory.add_product(Product("P103", "Desk Lamp", "Home", 29.50, 8))
+
+    print("Lookup P101:", inventory.find_product("P101"))
+    print("Products from $20 to $35:", inventory.products_in_price_range(20, 35))
+    print("Low-stock report:", inventory.low_stock_report())
+
+
+if __name__ == "__main__":
+    demo()
